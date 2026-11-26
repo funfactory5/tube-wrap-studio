@@ -218,6 +218,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
       </button>
       <p class="msg" id="ocrMsg" role="status"></p>
       <ul class="layers" id="ocrList" aria-label="Text found in the image"></ul>
+      <button class="btn small" type="button" id="ocrClear" hidden>Undo text sharpening</button>
       <label class="check" id="ocrShowWrap" hidden><input type="checkbox" id="ocrShow" checked> Show found text in the flat preview</label>
       <p class="msg" id="imgMsg" role="status"></p>
     </section>
@@ -862,12 +863,14 @@ textarea:focus{outline:none; border-color:var(--accent)}
       const m = ctx.measureText(t.text);
       const asc = m.actualBoundingBoxAscent || 72, desc = m.actualBoundingBoxDescent || 0;
       const left = m.actualBoundingBoxLeft || 0, inkW = Math.max(1, (m.actualBoundingBoxRight || m.width) + left);
-      const bw = t.x1 - t.x0, bh = t.y1 - t.y0;
+      const vert = t.rot === 90 || t.rot === -90;
+      const bw = vert ? t.y1 - t.y0 : t.x1 - t.x0, bh = vert ? t.x1 - t.x0 : t.y1 - t.y0;
       const k = bh / Math.max(1, asc + desc);
       const edited = t.text !== t.orig;
       const hs = edited ? 1 : Math.max(0.6, Math.min(1.6, bw / (inkW * k)));
-      const ox = edited ? t.x0 + bw / 2 - inkW * k / 2 : t.x0;
-      ctx.translate(ox, t.y0); ctx.scale(k * hs, k);
+      ctx.translate((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2);
+      if (t.rot) ctx.rotate(t.rot * Math.PI / 180);
+      ctx.translate(edited ? -inkW * k / 2 : -bw / 2, -bh / 2); ctx.scale(k * hs, k);
       ctx.fillStyle = t.color;
       ctx.fillText(t.text, left, asc);
       ctx.restore();
@@ -878,9 +881,11 @@ textarea:focus{outline:none; border-color:var(--accent)}
     }
   }
   // Tighten a rough box around the letters and read the real text and background colours.
-  function refineText(P, b) {
+  function refineText(P, b, vert) {
     const { w, h, r, g, b: B } = P;
-    const bh = Math.max(2, b.y1 - b.y0), mx = Math.max(4, bh * 0.35), my = Math.max(3, bh * 0.3);
+    const thick = Math.max(2, vert ? b.x1 - b.x0 : b.y1 - b.y0);
+    const along = Math.max(4, thick * 0.35), across = Math.max(2, thick * 0.2);
+    const mx = vert ? across : along, my = vert ? along : across;
     const ex0 = Math.max(0, Math.floor(b.x0 - mx)), ey0 = Math.max(0, Math.floor(b.y0 - my));
     const ex1 = Math.min(w, Math.ceil(b.x1 + mx)), ey1 = Math.min(h, Math.ceil(b.y1 + my));
     if (ex1 - ex0 < 3 || ey1 - ey0 < 3) return null;
@@ -943,12 +948,19 @@ textarea:focus{outline:none; border-color:var(--accent)}
       if (!text || !Array.isArray(f.box) || f.box.length !== 4) continue;
       let [a, b2, c, d] = f.box.map(Number);
       if (![a, b2, c, d].every(isFinite)) continue;
-      const rb = refineText(P, { x0: Math.min(a, c) * fx, y0: Math.min(b2, d) * fy, x1: Math.max(a, c) * fx, y1: Math.max(b2, d) * fy });
+      let rot = Math.round(Number(f.rot ?? f.rotation ?? 0) / 90) * 90;
+      rot = rot === 270 ? -90 : rot === -270 ? 90 : rot === -180 ? 180 : rot;
+      if (![0, 90, -90, 180].includes(rot)) rot = 0;
+      const vert = rot === 90 || rot === -90;
+      const rb = refineText(P, { x0: Math.min(a, c) * fx, y0: Math.min(b2, d) * fy, x1: Math.max(a, c) * fx, y1: Math.max(b2, d) * fy }, vert);
       if (!rb) continue;
-      const pad = Math.max(2, Math.round((rb.y1 - rb.y0) * 0.12));
+      // The box must fit the number of letters, otherwise the reading went wrong.
+      const len = vert ? rb.y1 - rb.y0 : rb.x1 - rb.x0, thick = Math.max(1, vert ? rb.x1 - rb.x0 : rb.y1 - rb.y0);
+      if (len / thick < text.length * 0.18 || len / thick > text.length * 1.6) continue;
+      const pad = Math.max(2, Math.round((vert ? rb.x1 - rb.x0 : rb.y1 - rb.y0) * 0.12));
       const pt = makePatch(P, rb.x0 - pad, rb.y0 - pad, rb.x1 + pad, rb.y1 + pad);
       out.push({
-        text, orig: text, on: true,
+        text, orig: text, on: true, rot,
         font: names.includes(f.font) ? f.font : 'IBM Plex Sans',
         bold: typeof f.bold === 'boolean' ? f.bold : rb.fill > 0.42, italic: !!f.italic,
         color: hex(rb.color),
@@ -1748,30 +1760,75 @@ textarea:focus{outline:none; border-color:var(--accent)}
     const prompt = `You are the text-recognition step of a label printing tool. The attached image is ${canvas.width} x ${canvas.height} pixels.
 Find every piece of readable text in it: brand names, logo lettering, slogans, prices, small print.
 Reply with ONLY a JSON array, one object per LINE of text (split multi-line text into separate lines), in reading order:
-[{"text": "the exact characters", "box": [x0, y0, x1, y1], "font": "closest font", "bold": true, "italic": false}]
+[{"text": "the exact characters", "box": [x0, y0, x1, y1], "rotation": 0, "font": "closest font", "bold": true, "italic": false}]
 - "box" is a tight box around the letters of that line, in pixels of this image, origin at the top-left corner.
 - "font" is the closest match from this list: ${FONTS.map(f => f[0]).join(', ')}.
 - Copy the text exactly as printed, same capitals; do not translate or correct it.
-- Leave out text that is curved, strongly rotated, in perspective, or too small or blurry to read with confidence.
+- "rotation" is 0 for normal text, -90 if the line reads from bottom to top, 90 if it reads from top to bottom, 180 if upside down. The box is always the upright rectangle around the letters in the image.
+- Leave out text that is curved, at an angle other than those, in perspective, or too small or blurry to read with confidence. Only include text you are sure about.
 - If there is no text, reply [].`;
     const res = await sample.json(prompt, { images: [blob], signal, modelTier: 'default' });
     if (!Array.isArray(res)) return [];
     return res.map(o => o && Array.isArray(o.box) ? Object.assign({}, o, { box: o.box.map(v => Number(v) / k) }) : null).filter(Boolean);
   }
-  async function ocrWithTesseract(img) {
+  function rotateCCW(c) {
+    const o = document.createElement('canvas'); o.width = c.height; o.height = c.width;
+    const x = o.getContext('2d'); x.translate(0, o.height); x.rotate(-Math.PI / 2); x.drawImage(c, 0, 0);
+    return o;
+  }
+  // Only keep lines that look like real words, read with high confidence.
+  function goodLine(l, text) {
+    const chars = text.replace(/\s/g, ''), alnum = (chars.match(/[\p{L}\p{N}]/gu) || []).length;
+    if (alnum < 2 || alnum / Math.max(1, chars.length) < 0.7 || (l.confidence || 0) < 78) return false;
+    return (l.words || []).some(w => (w.confidence || 0) >= 85 && /[\p{L}\p{N}]{3,}/u.test(w.text));
+  }
+  function dedupeLines(lines) {
+    const kept = [];
+    const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+    for (const l of lines.sort((p, q) => q.conf - p.conf)) {
+      const clash = kept.some(o => {
+        const ix = Math.max(0, Math.min(l.box[2], o.box[2]) - Math.max(l.box[0], o.box[0]));
+        const iy = Math.max(0, Math.min(l.box[3], o.box[3]) - Math.max(l.box[1], o.box[1]));
+        return ix * iy > 0.25 * Math.min(area(l.box), area(o.box));
+      });
+      if (!clash) kept.push(l);
+    }
+    return kept.sort((p, q) => p.box[1] - q.box[1] || p.box[0] - q.box[0]);
+  }
+  // Reads the image straight, turned left and turned right, so sideways text is found too.
+  async function ocrWithTesseract(img, progress, signal) {
     if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
-    const { canvas, k } = imageForOcr(img, 2400);
+    const { canvas, k } = imageForOcr(img, 2400), W = canvas.width, H = canvas.height;
     const worker = await window.Tesseract.createWorker(['eng', 'nld']);
+    const views = [{ rot: 0, c: canvas }, { rot: -90, c: rotateCW(canvas) }, { rot: 90, c: rotateCCW(canvas) }];
+    const all = [];
     try {
-      const { data } = await worker.recognize(canvas);
-      return (data.lines || []).filter(l => l.confidence > 55 && l.text.trim().length > 0)
-        .map(l => ({ text: l.text.trim(), box: [l.bbox.x0 / k, l.bbox.y0 / k, l.bbox.x1 / k, l.bbox.y1 / k] }));
+      for (let v = 0; v < views.length; v++) {
+        if (signal.aborted) break;
+        progress(v + 1, views.length);
+        const { data } = await worker.recognize(views[v].c);
+        for (const l of data.lines || []) {
+          // Rebuild the line from its confident words only, so stray specks don't stretch the box.
+          const ws = (l.words || []).filter(w => (w.confidence || 0) >= 70 && /[\p{L}\p{N}]/u.test(w.text));
+          if (!ws.length) continue;
+          const text = ws.map(w => w.text).join(' ').replace(/\s+/g, ' ').trim();
+          const conf = ws.reduce((a, w) => a + w.confidence, 0) / ws.length;
+          if (!goodLine({ confidence: Math.min(conf, l.confidence + 10), words: ws }, text)) continue;
+          const bb = ws.reduce((a, w) => ({ x0: Math.min(a.x0, w.bbox.x0), y0: Math.min(a.y0, w.bbox.y0), x1: Math.max(a.x1, w.bbox.x1), y1: Math.max(a.y1, w.bbox.y1) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+          let pts = [[bb.x0, bb.y0], [bb.x1, bb.y1]];
+          if (views[v].rot === -90) pts = pts.map(([u, q]) => [q, H - u]);
+          if (views[v].rot === 90) pts = pts.map(([u, q]) => [W - q, u]);
+          const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+          all.push({ text, rot: views[v].rot, conf, box: [Math.min(...xs) / k, Math.min(...ys) / k, Math.max(...xs) / k, Math.max(...ys) / k] });
+        }
+      }
     } finally { worker.terminate(); }
+    return dedupeLines(all);
   }
   function renderOcrList() {
     const ul = $('ocrList'); ul.replaceChildren();
     const list = S.ocrFor === S.img ? S.ocr : [];
-    $('ocrShowWrap').hidden = !list.length;
+    $('ocrShowWrap').hidden = !list.length; $('ocrClear').hidden = !list.length;
     list.forEach((t, i) => {
       const li = document.createElement('li'); li.className = 'ocr-item';
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = t.on; cb.id = 'ocr-on-' + i;
@@ -1787,19 +1844,29 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
       li.append(cb, inp, sel); ul.append(li);
     });
   }
-  function ocrReset() { S.ocr = []; S.ocrFor = null; $('ocrMsg').textContent = ''; renderOcrList(); }
+  let ocrForce = false;
+  function ocrReset() { S.ocr = []; S.ocrFor = null; ocrForce = false; $('ocrMsg').textContent = ''; renderOcrList(); }
+  $('ocrClear').addEventListener('click', () => { ocrReset(); $('ocrMsg').className = 'msg'; $('ocrMsg').textContent = 'Back to the original text from your image.'; update(); });
   $('ocrShow').addEventListener('change', e => { S.ocrShow = e.target.checked; update(); });
   $('ocrBtn').addEventListener('click', async () => {
     const msg = $('ocrMsg');
     if (ocrCtl) { ocrCtl.abort(); return; }
     if (!S.img) { msg.className = 'msg err'; msg.textContent = 'Add a main image first.'; return; }
-    const img = S.img;
+    const img = S.img, dpi = effDPI(geom());
+    if (dpi && dpi >= 300 && !ocrForce) {
+      ocrForce = true; msg.className = 'msg';
+      msg.textContent = `Your image is already sharp on this label (${Math.round(dpi)} dpi), so its text doesn't need fixing. Click the button again if you still want to try.`;
+      return;
+    }
+    ocrForce = false;
     ocrCtl = new AbortController();
     $('ocrBtnText').textContent = 'Stop';
     msg.className = 'msg';
     msg.textContent = inViewer ? 'Claude is reading the text in your image… this can take up to a minute.' : 'Reading the text in your image… the first time takes a bit longer.';
     try {
-      const found = inViewer ? await ocrWithClaude(img, ocrCtl.signal) : await ocrWithTesseract(img);
+      const sig = ocrCtl.signal;
+      const found = inViewer ? await ocrWithClaude(img, sig)
+        : await ocrWithTesseract(img, (i, n) => { msg.textContent = `Reading the text in your image… pass ${i} of ${n} (straight, then sideways). The first time takes longer.`; }, sig);
       if (ocrCtl.signal.aborted) throw { code: 'cancelled' };
       const items = buildOcrItems(img, found);
       await Promise.all(items.map(t => document.fonts ? document.fonts.load(fontStr(t, 40), t.text).catch(() => {}) : null));
