@@ -1,10 +1,10 @@
 # Tube Wrap Studio
 
-Wrap any image around a tube, check it in 3D and print a real-size label on A4.
+Wrap any image around a tube or box, check it in 3D and print a real-size label on A4.
 
 ## Features
 - Upload any image (JPG, PNG, WEBP, GIF, SVG, BMP, AVIF), or paste / drag it in
-- Tube size in mm, cm or inch (diameter or circumference), with a glue overlap
+- Round tubes (diameter or circumference) or square / rectangular boxes (width × depth), in mm, cm or inch, with a glue overlap and fold marks
 - Horizontal or vertical label, Fit / Fill / Stretch / Repeat
 - Empty space: colour, auto colour, blur, mirror, or **pattern recognition** that continues the pattern around your logo
 - **Text recognition**: finds text in the image and redraws it as sharp text at print resolution

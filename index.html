@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="description" content="Wrap any image around a tube, check it in 3D, sharpen its text and print a real-size A4 label PDF.">
+<meta name="description" content="Wrap any image around a tube or box, check it in 3D, sharpen its text and print a real-size A4 label PDF.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Ccircle cx=%2720%27 cy=%2720%27 r=%2711%27 fill=%27none%27 stroke=%27%23c81d65%27 stroke-width=%273%27/%3E%3Ccircle cx=%2720%27 cy=%2720%27 r=%275%27 fill=%27%23c81d65%27/%3E%3C/svg%3E">
 </head>
 <body>
@@ -191,7 +191,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
     </svg>
     <div>
       <h1>Tube Wrap Studio</h1>
-      <p>Wrap any image around a tube, check it in 3D, print it on A4.</p>
+      <p>Wrap any image around a tube or box, check it in 3D, print it on A4.</p>
     </div>
   </div>
   <div class="spec"><span>Sheet <b>A4 · 210 × 297 mm</b></span><span>Output <b>300 dpi PDF</b></span></div>
@@ -225,7 +225,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
 
     <!-- 2 -->
     <section class="step" aria-labelledby="h2s">
-      <div class="step-head"><span class="step-no">2</span><h2 id="h2s">Tube size</h2></div>
+      <div class="step-head"><span class="step-no">2</span><h2 id="h2s">Shape &amp; size</h2></div>
       <div class="field">
         <span class="lbl">Units</span>
         <div class="seg" role="radiogroup" aria-label="Units">
@@ -235,25 +235,42 @@ textarea:focus{outline:none; border-color:var(--accent)}
         </div>
       </div>
       <div class="field">
+        <span class="lbl">Shape</span>
+        <div class="seg" role="radiogroup" aria-label="Shape">
+          <label><input type="radio" name="shape" id="sh-round" value="round" checked><span>Round tube</span></label>
+          <label><input type="radio" name="shape" id="sh-box" value="box"><span>Square / box</span></label>
+        </div>
+      </div>
+      <div class="field" id="measureField">
         <span class="lbl">I measured the</span>
         <div class="seg" role="radiogroup" aria-label="Measurement">
           <label><input type="radio" name="measure" id="m-d" value="diameter" checked><span>Diameter</span></label>
           <label><input type="radio" name="measure" id="m-c" value="circumference"><span>Circumference</span></label>
         </div>
       </div>
-      <div class="row2">
+      <div class="row2" id="boxFields" hidden>
         <div class="field">
+          <label class="lbl" for="boxW">Width (front)</label>
+          <div class="numwrap"><input type="number" id="boxW" inputmode="decimal" min="0.1" step="0.5" value="50"><span class="u">mm</span></div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="boxD">Depth (side)</label>
+          <div class="numwrap"><input type="number" id="boxD" inputmode="decimal" min="0.1" step="0.5" value="50"><span class="u">mm</span></div>
+        </div>
+      </div>
+      <div class="row2">
+        <div class="field" id="sizeField">
           <label class="lbl" for="size" id="sizeLbl">Diameter</label>
           <div class="numwrap"><input type="number" id="size" inputmode="decimal" min="0.1" step="0.5" value="50"><span class="u">mm</span></div>
         </div>
         <div class="field">
-          <label class="lbl" for="tubeH">Tube height</label>
+          <label class="lbl" for="tubeH">Height</label>
           <div class="numwrap"><input type="number" id="tubeH" inputmode="decimal" min="0.1" step="0.5" value="120"><span class="u">mm</span></div>
         </div>
       </div>
       <div class="calc" id="calc"></div>
       <div class="field">
-        <label class="lbl" for="tube">Tube colour (3D preview)</label>
+        <label class="lbl" for="tube">Colour (3D preview)</label>
         <select id="tube">
           <option value="kraft" selected>Kraft cardboard</option>
           <option value="white">White</option>
@@ -495,18 +512,23 @@ textarea:focus{outline:none; border-color:var(--accent)}
   const S = {
     img: null, imgName: 'Example image', isSample: true,
     unit: 'mm', measure: 'diameter',
-    size: 50, tubeH: 120, labelH: 120, full: true, pos: 'center', overlap: 5,
+    shape: 'round', boxW: 50, boxD: 50, size: 50, tubeH: 120, labelH: 120, full: true, pos: 'center', overlap: 5,
     orient: 'horizontal', fit: 'contain', zoom: 1, ox: 0, oy: 0, bg: '#ffffff', bgMode: 'color', showLogo: true, tone: 'color', thresh: 0.5, layers: [], sel: null, ocr: [], ocrFor: null, ocrShow: true,
     tube: 'kraft', copies: 1
   };
 
+  // Round: the label wraps the circumference. Box: it wraps all 4 sides, starting and
+  // ending in the middle of the back, so the centre of the image lands on the front.
   function geom() {
-    const C = Math.max(0.1, S.measure === 'diameter' ? Math.PI * S.size : S.size);
-    const D = C / Math.PI;
+    const box = S.shape === 'box';
+    const bw = Math.max(0.1, S.boxW), bd = Math.max(0.1, S.boxD);
+    const C = box ? 2 * (bw + bd) : Math.max(0.1, S.measure === 'diameter' ? Math.PI * S.size : S.size);
+    const D = box ? Math.max(bw, bd) : C / Math.PI;
     const H = Math.max(0.1, S.tubeH);
     const LH = S.full ? H : Math.max(0.1, Math.min(S.labelH, H));
     const ov = Math.min(Math.max(0, S.overlap), C);
-    return { C, D, H, LH, ov, W: C + ov };
+    const folds = box ? [bw / 2, bw / 2 + bd, bw / 2 + bd + bw, bw / 2 + 2 * bd + bw] : [];
+    return { C, D, H, LH, ov, W: C + ov, box, bw, bd, folds, ext: box ? Math.hypot(bw, bd) : D };
   }
   const fmt = (mm, withUnit = true) => {
     const v = (mm / UNIT[S.unit]).toFixed(DEC[S.unit]);
@@ -1216,22 +1238,33 @@ textarea:focus{outline:none; border-color:var(--accent)}
   function frame() {
     const g = geom(), cam = R.camera;
     const half = Math.tan(cam.fov * Math.PI / 360);
-    const needH = Math.max(g.H, g.D * 0.9) * 0.5 * 1.45;
-    const needW = g.D * 0.5 * 1.9 + g.H * 0.08;
+    const needH = Math.max(g.H, g.ext * 0.9) * 0.5 * 1.45;
+    const needW = g.ext * 0.5 * 1.9 + g.H * 0.08;
     let dist = Math.max(needH / half, needW / (half * cam.aspect)) * R.zoom;
     cam.position.set(0, Math.sin(R.pitch) * dist, Math.cos(R.pitch) * dist);
     cam.lookAt(0, 0, 0);
     cam.near = Math.max(0.1, dist / 100); cam.far = dist * 20; cam.updateProjectionMatrix();
   }
   function build3D(g) {
-    const key = [g.D.toFixed(3), g.H.toFixed(3), g.LH.toFixed(3), S.pos, S.tube].join('|');
+    const key = [S.shape, g.D.toFixed(3), g.bw.toFixed(3), g.bd.toFixed(3), g.H.toFixed(3), g.LH.toFixed(3), S.pos, S.full, S.tube].join('|');
     if (key === R.key) return;
     R.key = key;
-    R.parts.forEach(m => { R.group.remove(m); m.geometry.dispose(); if (m.material !== R.labelMat) m.material.dispose(); });
+    R.parts.forEach(m => { R.group.remove(m); m.geometry.dispose(); [].concat(m.material).forEach(mt => { if (mt !== R.labelMat) mt.dispose(); }); });
     R.parts = [];
     const r = g.D / 2, H = g.H, t = TUBES[S.tube];
     const bodyMat = new THREE.MeshStandardMaterial({ color: t.color, roughness: t.rough, metalness: t.metal });
     const capMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(t.color).multiplyScalar(0.86), roughness: t.rough, metalness: t.metal });
+    if (!R.labelMat) R.labelMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0 });
+    const labelY = S.full ? 0 : S.pos === 'top' ? (H - g.LH) / 2 : S.pos === 'bottom' ? -(H - g.LH) / 2 : 0;
+    if (g.box) {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(g.bw, H, g.bd), [bodyMat, bodyMat, capMat, capMat, bodyMat, bodyMat]);
+      const label = new THREE.Mesh(boxLabelGeometry(g.bw, g.bd, g.LH, Math.max(g.bw, g.bd) * 0.004), R.labelMat);
+      label.position.y = labelY;
+      [body, label].forEach(m => { R.group.add(m); R.parts.push(m); });
+      R.shadow.scale.set(g.ext * 2.4, g.ext * 2.4, 1);
+      R.shadow.position.y = -H / 2 - 0.05;
+      return;
+    }
     const seg = 160;
     const body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, H, seg, 1, true), bodyMat);
     const top = new THREE.Mesh(new THREE.CircleGeometry(r, seg), capMat);
@@ -1242,14 +1275,36 @@ textarea:focus{outline:none; border-color:var(--accent)}
     const rimH = Math.min(H * 0.04, r * 0.25);
     const lid = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.012, r * 1.012, rimH, seg, 1, true), capMat.clone());
     lid.position.y = H / 2 - rimH / 2;
-    if (!R.labelMat) R.labelMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0 });
     const lr = r * 1.004;
     const label = new THREE.Mesh(new THREE.CylinderGeometry(lr, lr, g.LH, seg, 1, true, Math.PI, Math.PI * 2), R.labelMat);
-    label.position.y = S.full ? 0 : S.pos === 'top' ? (H - g.LH) / 2 : S.pos === 'bottom' ? -(H - g.LH) / 2 : 0;
+    label.position.y = labelY;
     const showLid = !(S.full || (S.pos === 'top' && g.LH > H - rimH * 1.5));
     [body, top, bot, label].concat(showLid ? [lid] : []).forEach(m => { R.group.add(m); R.parts.push(m); });
     R.shadow.scale.set(g.D * 2.8, g.D * 2.8, 1);
     R.shadow.position.y = -H / 2 - 0.05;
+  }
+  // Four flat panels in label order: back half, left, front, right, back half.
+  function boxLabelGeometry(bw, bd, LH, off) {
+    const hw = bw / 2 + off, hd = bd / 2 + off, C = 2 * (bw + bd);
+    const pts = [[0, -hd], [-hw, -hd], [-hw, hd], [hw, hd], [hw, -hd], [0, -hd]];
+    const lens = [bw / 2, bd, bw, bd, bw / 2];
+    const pos = [], nor = [], uv = [], idx = [];
+    let acc = 0;
+    for (let i = 0; i < 5; i++) {
+      const [x0, z0] = pts[i], [x1, z1] = pts[i + 1], L = Math.hypot(x1 - x0, z1 - z0) || 1;
+      const nx = -(z1 - z0) / L, nz = (x1 - x0) / L, u0 = acc / C, u1 = (acc + lens[i]) / C, b = pos.length / 3;
+      acc += lens[i];
+      pos.push(x0, -LH / 2, z0, x1, -LH / 2, z1, x1, LH / 2, z1, x0, LH / 2, z0);
+      for (let k = 0; k < 4; k++) nor.push(nx, 0, nz);
+      uv.push(u0, 0, u1, 0, u1, 1, u0, 1);
+      idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    return geo;
   }
   function update3D(g, content) {
     if (!R) return;
@@ -1281,6 +1336,24 @@ textarea:focus{outline:none; border-color:var(--accent)}
       x.stroke(); x.restore();
       x.save(); x.strokeStyle = accent; x.lineWidth = Math.max(1.5, cv.width / 600); x.setLineDash([8, 6]);
       x.beginPath(); x.moveTo(cx, 0); x.lineTo(cx, cv.height); x.stroke(); x.restore();
+    }
+    if (g.folds.length) {
+      const k = cv.width / g.W, cyan = cssVar('--cyan') || '#0a84b8', fs = Math.max(11, Math.round(cv.width / 70));
+      x.save();
+      x.lineWidth = Math.max(1.5, cv.width / 700); x.setLineDash([7, 5]);
+      for (const f of g.folds) {
+        x.strokeStyle = '#ffffff'; x.lineDashOffset = 0; x.beginPath(); x.moveTo(f * k, 0); x.lineTo(f * k, cv.height); x.stroke();
+        x.strokeStyle = cyan; x.lineDashOffset = 6; x.beginPath(); x.moveTo(f * k, 0); x.lineTo(f * k, cv.height); x.stroke();
+      }
+      x.setLineDash([]); x.font = `600 ${fs}px "IBM Plex Sans", system-ui, sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle';
+      const edges = [0, ...g.folds, g.C], names = ['Back', 'Left side', 'Front', 'Right side', 'Back'];
+      names.forEach((nm, i) => {
+        const cxp = (edges[i] + edges[i + 1]) / 2 * k, tw = x.measureText(nm).width + fs;
+        if (tw > (edges[i + 1] - edges[i]) * k) return;
+        x.fillStyle = 'rgba(10,20,40,.6)'; x.fillRect(cxp - tw / 2, cv.height - fs * 2, tw, fs * 1.5);
+        x.fillStyle = '#ffffff'; x.fillText(nm, cxp, cv.height - fs * 1.25);
+      });
+      x.restore();
     }
     if (S.bgMode === 'pattern' && S.showLogo && lastLogo) {
       const k = cv.width / label.width, accent = cssVar('--accent') || '#c81d65';
@@ -1389,12 +1462,13 @@ textarea:focus{outline:none; border-color:var(--accent)}
 
     $('calc').innerHTML = '';
     const c1 = document.createElement('span');
-    c1.append(S.measure === 'diameter' ? 'Circumference ' : 'Diameter ');
-    const b1 = document.createElement('b'); b1.textContent = fmt(S.measure === 'diameter' ? g.C : g.D); c1.append(b1);
+    c1.append(g.box ? 'Around all 4 sides ' : S.measure === 'diameter' ? 'Circumference ' : 'Diameter ');
+    const b1 = document.createElement('b'); b1.textContent = fmt(g.box || S.measure === 'diameter' ? g.C : g.D); c1.append(b1);
     $('calc').append(c1);
 
     const vd = $('vdims'); vd.replaceChildren();
-    [['Ø', fmt(g.D)], ['Tube', fmt(g.H)], ['Label', `${fmt(g.W)} × ${fmt(g.LH)}`]].forEach(([a, b]) => {
+    (g.box ? [['Box', `${fmt(g.bw)} × ${fmt(g.bd)}`], ['Height', fmt(g.H)], ['Label', `${fmt(g.W)} × ${fmt(g.LH)}`]]
+      : [['Ø', fmt(g.D)], ['Tube', fmt(g.H)], ['Label', `${fmt(g.W)} × ${fmt(g.LH)}`]]).forEach(([a, b]) => {
       const s = document.createElement('span'); s.append(a + ' '); const bb = document.createElement('b'); bb.textContent = b; s.append(bb); vd.append(s);
     });
 
@@ -1455,7 +1529,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
       pieces[r + '_' + c] = pc.toDataURL('image/jpeg', S.tone === 'bw' ? 0.98 : 0.93);
     }
 
-    const tubeTxt = `Tube: diameter ${fmt(g.D)}, height ${fmt(g.H)}  |  Label ${fmt(g.W)} x ${fmt(g.LH)} (wrap ${fmt(g.C)} + ${fmt(g.ov)} glue overlap)  |  ${S.orient}`;
+    const tubeTxt = `${g.box ? `Box: ${fmt(g.bw)} x ${fmt(g.bd)}` : `Tube: diameter ${fmt(g.D)}`}, height ${fmt(g.H)}  |  Label ${fmt(g.W)} x ${fmt(g.LH)} (wrap ${fmt(g.C)} + ${fmt(g.ov)} glue overlap)  |  ${S.orient}`;
     for (let p = 0; p < L.pages; p++) {
       if (p > 0) doc.addPage('a4', L.orient === 'p' ? 'portrait' : 'landscape');
       for (const t of L.tiles) {
@@ -1481,6 +1555,16 @@ textarea:focus{outline:none; border-color:var(--accent)}
             }
           }
         }
+        // fold marks for boxes, outside the label
+        if (g.folds.length) {
+          doc.setDrawColor(10, 132, 184); doc.setLineWidth(0.3); doc.setTextColor(10, 132, 184); doc.setFontSize(5.5);
+          for (const f of g.folds) {
+            const d = f - (L.rot ? t.sy : t.sx), span = L.rot ? L.th : L.tw;
+            if (d <= 0.01 || d >= span - 0.01) continue;
+            if (!L.rot) { const X = t.x + d; doc.line(X, t.y - 3, X, t.y - 0.6); doc.line(X, t.y + L.th + 0.6, X, t.y + L.th + 3); doc.text('fold', X + 0.8, t.y + L.th + 2.6); }
+            else { const Y = t.y + d; doc.line(t.x - 3, Y, t.x - 0.6, Y); doc.line(t.x + L.tw + 0.6, Y, t.x + L.tw + 3, Y); }
+          }
+        }
         if (L.pieces > 1) {
           doc.setTextColor(110); doc.setFontSize(6);
           const n = t.row * L.cols + t.col + 1;
@@ -1493,7 +1577,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
       const maxW = L.pw - 2 * M - 62;
       doc.text(doc.splitTextToSize(tubeTxt, maxW), M, fy);
       doc.setTextColor(110); doc.setFontSize(6.5);
-      doc.text(doc.splitTextToSize(`Print at 100% / Actual size. Cut on the grey lines, wrap around the tube and glue the pink-marked overlap over the start.  Sheet ${p + 1} of ${L.pages}`, maxW), M, fy + 6);
+      doc.text(doc.splitTextToSize(`Print at 100% / Actual size. Cut on the grey lines${g.box ? ', fold on the blue marks,' : ','} wrap it around and glue the pink-marked overlap over the start.  Sheet ${p + 1} of ${L.pages}`, maxW), M, fy + 6);
       // 50 mm calibration bar
       const bx0 = L.pw - M - 50, by0 = fy + 4;
       doc.setDrawColor(20); doc.setLineWidth(0.35); doc.line(bx0, by0, bx0 + 50, by0);
@@ -1932,7 +2016,7 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
   });
 
   /* ---------- controls ---------- */
-  const lenFields = { size: 'size', tubeH: 'tubeH', labelH: 'labelH', overlap: 'overlap' };
+  const lenFields = { size: 'size', tubeH: 'tubeH', labelH: 'labelH', overlap: 'overlap', boxW: 'boxW', boxD: 'boxD' };
   function writeLengths() {
     for (const id in lenFields) {
       const el = $(id);
@@ -1953,6 +2037,11 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
   }
   const radios = name => document.querySelectorAll(`input[name="${name}"]`);
   radios('unit').forEach(r => r.addEventListener('change', () => { S.unit = r.value; writeLengths(); update(); }));
+  function syncShapeUI() {
+    const box = S.shape === 'box';
+    $('measureField').hidden = box; $('sizeField').hidden = box; $('boxFields').hidden = !box;
+  }
+  radios('shape').forEach(r => r.addEventListener('change', () => { S.shape = r.value; syncShapeUI(); update(); }));
   radios('measure').forEach(r => r.addEventListener('change', () => {
     if (r.value === S.measure) return;
     S.size = r.value === 'circumference' ? S.size * Math.PI : S.size / Math.PI;
