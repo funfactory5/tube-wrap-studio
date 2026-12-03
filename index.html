@@ -887,13 +887,22 @@ textarea:focus{outline:none; border-color:var(--accent)}
       const left = m.actualBoundingBoxLeft || 0, inkW = Math.max(1, (m.actualBoundingBoxRight || m.width) + left);
       const vert = t.rot === 90 || t.rot === -90;
       const bw = vert ? t.y1 - t.y0 : t.x1 - t.x0, bh = vert ? t.x1 - t.x0 : t.y1 - t.y0;
-      const k = bh / Math.max(1, asc + desc);
+      const ow = t.outline ? t.outline.width : 0;
+      let k = Math.max(0.01, bh - 2 * ow) / Math.max(1, asc + desc);
       const edited = t.text !== t.orig;
       // Only a light squeeze/stretch to match the original width, never a visible distortion.
-      const hs = edited ? 1 : Math.max(0.85, Math.min(1.18, bw / (inkW * k)));
+      // If the font is still too wide, it gets a little smaller instead of running past the original.
+      const fit = Math.max(0.01, bw - 2 * ow) / (inkW * k);
+      const hs = edited ? 1 : Math.max(0.85, Math.min(1.18, fit));
+      if (!edited && fit < 0.85) k *= fit / 0.85;
       ctx.translate((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2);
       if (t.rot) ctx.rotate(t.rot * Math.PI / 180);
-      ctx.translate(-inkW * k * hs / 2, -bh / 2); ctx.scale(k * hs, k);
+      ctx.translate(-inkW * k * hs / 2, -(asc + desc) * k / 2); ctx.scale(k * hs, k);
+      if (t.outline) {
+        ctx.lineJoin = 'round'; ctx.miterLimit = 2;
+        ctx.strokeStyle = t.outline.color; ctx.lineWidth = 2 * ow / k;
+        ctx.strokeText(t.text, left, asc);
+      }
       ctx.fillStyle = t.color;
       ctx.fillText(t.text, left, asc);
       ctx.restore();
@@ -920,19 +929,74 @@ textarea:focus{outline:none; border-color:var(--accent)}
     const dist = i => Math.abs(r[i] - bg[0]) + Math.abs(g[i] - bg[1]) + Math.abs(B[i] - bg[2]);
     const spread = quantile(ring.map(dist), 0.8);
     const thr = Math.max(45, spread * 1.5 + 20);
-    let x0 = ex1, y0 = ey1, x1 = -1, y1 = -1, cnt = 0, maxD = 0;
-    const hits = [];
+    // Text pixels in the search window.
+    const ww = ex1 - ex0, wh = ey1 - ey0, hit = new Uint8Array(ww * wh);
+    let maxD = 0, total = 0;
     for (let y = ey0; y < ey1; y++) for (let x = ex0; x < ex1; x++) {
-      const i = y * w + x, d = dist(i);
-      if (d > thr) {
-        cnt++; hits.push(i); if (d > maxD) maxD = d;
-        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      const d = dist(y * w + x);
+      if (d > thr) { hit[(y - ey0) * ww + (x - ex0)] = 1; total++; if (d > maxD) maxD = d; }
+    }
+    if (total < 6) return null;
+    // The letters' core band: the rows (columns for sideways text) where most text pixels are.
+    const A0 = vert ? b.y0 - ey0 : b.x0 - ex0, A1 = vert ? b.y1 - ey0 : b.x1 - ex0, nC = vert ? ww : wh;
+    const prof = new Float32Array(nC);
+    for (let yy = 0; yy < wh; yy++) for (let xx = 0; xx < ww; xx++) if (hit[yy * ww + xx]) {
+      const a = vert ? yy : xx; if (a >= A0 && a < A1) prof[vert ? xx : yy]++;
+    }
+    let pk = 0; for (let c = 1; c < nC; c++) if (prof[c] > prof[pk]) pk = c;
+    let c0 = pk, c1 = pk; const lim = prof[pk] * 0.25;
+    while (c0 > 0 && prof[c0 - 1] >= lim) c0--;
+    while (c1 < nC - 1 && prof[c1 + 1] >= lim) c1++;
+    const band = c1 - c0 + 1;
+    // Keep only blobs that cross that band (whole letters), so loose dots and specks don't count.
+    const seen = new Uint8Array(ww * wh), st = [];
+    let x0 = ww, y0 = wh, x1 = -1, y1 = -1, cnt = 0;
+    const hits = [];
+    const aLo = A0 - thick * 0.15, aHi = A1 + thick * 0.15;
+    for (let s0 = 0; s0 < ww * wh; s0++) {
+      if (!hit[s0] || seen[s0]) continue;
+      const px = []; seen[s0] = 1; st.push(s0);
+      let bx0 = ww, by0 = wh, bx1 = -1, by1 = -1, inBand = false;
+      while (st.length) {
+        const i = st.pop(), xx = i % ww, yy = (i / ww) | 0; px.push(i);
+        if (xx < bx0) bx0 = xx; if (xx > bx1) bx1 = xx; if (yy < by0) by0 = yy; if (yy > by1) by1 = yy;
+        const c = vert ? xx : yy, a = vert ? yy : xx;
+        if (c >= c0 && c <= c1 && a >= aLo && a <= aHi) inBand = true;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = xx + dx, ny = yy + dy; if (nx < 0 || ny < 0 || nx >= ww || ny >= wh) continue;
+          const j = ny * ww + nx; if (hit[j] && !seen[j]) { seen[j] = 1; st.push(j); }
+        }
+      }
+      const across = vert ? bx1 - bx0 + 1 : by1 - by0 + 1;
+      if (!inBand || across > band * 2.6 + 2) continue;
+      for (const i of px) {
+        const xx = i % ww, yy = (i / ww) | 0, a = vert ? yy : xx;
+        if (a < aLo || a > aHi) continue;
+        cnt++; hits.push((yy + ey0) * w + xx + ex0);
+        if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy;
       }
     }
     if (cnt < 6) return null;
+    x0 += ex0; x1 += ex0; y0 += ey0; y1 += ey0;
     const core = hits.filter(i => dist(i) >= maxD * 0.85);
     const color = [quantile(core.map(i => r[i]), 0.5), quantile(core.map(i => g[i]), 0.5), quantile(core.map(i => B[i]), 0.5)];
-    return { x0, y0, x1: x1 + 1, y1: y1 + 1, bg, color, thr, maxD, fill: cnt / ((x1 - x0 + 1) * (y1 - y0 + 1)) };
+    // Outline: text pixels that are neither the letter colour, the background nor a blend of the two.
+    const tc = [color[0] - bg[0], color[1] - bg[1], color[2] - bg[2]], tl = tc[0] * tc[0] + tc[1] * tc[1] + tc[2] * tc[2] || 1;
+    const third = [];
+    let fillN = 0;
+    for (const i of hits) {
+      const v = [r[i] - bg[0], g[i] - bg[1], B[i] - bg[2]];
+      const t = Math.max(0, Math.min(1, (v[0] * tc[0] + v[1] * tc[1] + v[2] * tc[2]) / tl));
+      const res = Math.abs(v[0] - t * tc[0]) + Math.abs(v[1] - t * tc[1]) + Math.abs(v[2] - t * tc[2]);
+      if (res > 90) third.push(i); else if (t > 0.6) fillN++;
+    }
+    let outline = null;
+    const tall = (vert ? x1 - x0 : y1 - y0) + 1;
+    if (third.length > 0.2 * hits.length && fillN > 0.15 * hits.length) {
+      const oc = [quantile(third.map(i => r[i]), 0.5), quantile(third.map(i => g[i]), 0.5), quantile(third.map(i => B[i]), 0.5)];
+      outline = { color: oc, width: Math.max(0.02, Math.min(0.1, third.length / Math.max(1, fillN) * 0.06)) * tall };
+    }
+    return { x0, y0, x1: x1 + 1, y1: y1 + 1, bg, color, outline, thr, maxD, fill: cnt / ((x1 - x0 + 1) * (y1 - y0 + 1)) };
   }
   // Erase the original letters: build a mask of just the letter pixels (plus their blurry edge)
   // at the image's own resolution and fill only those pixels in from the background around them.
@@ -1052,6 +1116,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
         text, orig: text, on: true, rot, bold, italic: !!f.italic,
         font: names.includes(f.font) ? f.font : pickFont(text, box, vert, bold),
         color: hex(rb.color),
+        outline: rb.outline ? { color: hex(rb.outline.color), width: rb.outline.width / (vert ? fx : fy) } : null,
         patch: pt.canvas, px: pt.x0, py: pt.y0, pw: pt.pw, ph: pt.ph
       }));
     }
@@ -1895,10 +1960,13 @@ textarea:focus{outline:none; border-color:var(--accent)}
   function loadScript(src) {
     return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = () => rej(new Error('could not load ' + src)); document.head.appendChild(sc); });
   }
-  function imageForOcr(img, maxSide) {
-    const [iw, ih] = imgSize(img), k = Math.min(1, maxSide / Math.max(iw, ih));
+  // minSide > 0 enlarges small images (up to 4x) so small letters are big enough to read.
+  function imageForOcr(img, maxSide, minSide = 0) {
+    const [iw, ih] = imgSize(img), big = Math.max(iw, ih);
+    const k = big > maxSide ? maxSide / big : big < minSide ? Math.min(4, minSide / big) : 1;
     const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(iw * k)); c.height = Math.max(1, Math.round(ih * k));
-    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    const x = c.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
     return { canvas: c, k };
   }
   async function ocrWithClaude(img, signal) {
@@ -1928,47 +1996,66 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
   // Only keep lines that look like real words, read with high confidence.
   function goodLine(l, text) {
     const chars = text.replace(/\s/g, ''), alnum = (chars.match(/[\p{L}\p{N}]/gu) || []).length;
-    if (alnum < 2 || alnum / Math.max(1, chars.length) < 0.7 || (l.confidence || 0) < 78) return false;
-    return (l.words || []).some(w => (w.confidence || 0) >= 85 && /[\p{L}\p{N}]{3,}/u.test(w.text));
+    if (alnum < 3 || alnum / Math.max(1, chars.length) < 0.7 || (l.confidence || 0) < 60) return false;
+    return (l.words || []).some(w => (w.confidence || 0) >= 70 && /[\p{L}\p{N}]{3,}/u.test(w.text));
   }
   function dedupeLines(lines) {
     const kept = [];
     const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
-    for (const l of lines.sort((p, q) => q.conf - p.conf)) {
-      const clash = kept.some(o => {
+    // Prefer the most confident reading, giving longer (more complete) readings a bonus.
+    const score = l => l.conf * (1 + 0.12 * Math.log(1 + (l.text.match(/[\p{L}\p{N}]/gu) || []).length));
+    for (const l of lines.sort((p, q) => score(q) - score(p))) {
+      const o = kept.find(o => {
         const ix = Math.max(0, Math.min(l.box[2], o.box[2]) - Math.max(l.box[0], o.box[0]));
         const iy = Math.max(0, Math.min(l.box[3], o.box[3]) - Math.max(l.box[1], o.box[1]));
         return ix * iy > 0.25 * Math.min(area(l.box), area(o.box));
       });
-      if (!clash) kept.push(l);
+      if (!o) { kept.push(l); continue; }
+      // Same letters read twice: keep the spelling with fewer stray spaces ("CAN DLE" vs "CANDLE").
+      const bare = t => t.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase(), gaps = t => (t.match(/\s/g) || []).length;
+      if (bare(l.text) === bare(o.text) && gaps(l.text) < gaps(o.text)) o.text = l.text;
     }
     return kept.sort((p, q) => p.box[1] - q.box[1] || p.box[0] - q.box[0]);
   }
   // Reads the image straight, turned left and turned right, so sideways text is found too.
   async function ocrWithTesseract(img, progress, signal) {
     if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
-    const { canvas, k } = imageForOcr(img, 2400), W = canvas.width, H = canvas.height;
+    // Straight text is read at the normal size and, for small images, enlarged as well: some text only
+    // reads at one size. Sideways text is read on the largest copy.
+    const views = [];
+    let Bg = null;
+    for (const min of [0, 1100, 2000]) {
+      const v = imageForOcr(img, 2400, min);
+      if (!Bg || v.k > Bg.k * 1.3) { views.push({ rot: 0, ...v }); Bg = v; }
+    }
+    views.push({ rot: -90, canvas: rotateCW(Bg.canvas), k: Bg.k, W: Bg.canvas.width, H: Bg.canvas.height });
+    views.push({ rot: 90, canvas: rotateCCW(Bg.canvas), k: Bg.k, W: Bg.canvas.width, H: Bg.canvas.height });
     const worker = await window.Tesseract.createWorker(['eng', 'nld']);
-    const views = [{ rot: 0, c: canvas }, { rot: -90, c: rotateCW(canvas) }, { rot: 90, c: rotateCCW(canvas) }];
     const all = [];
     try {
       for (let v = 0; v < views.length; v++) {
         if (signal.aborted) break;
         progress(v + 1, views.length);
-        const { data } = await worker.recognize(views[v].c);
+        const V = views[v], W = V.W || V.canvas.width, H = V.H || V.canvas.height, k = V.k;
+        const { data } = await worker.recognize(V.canvas);
         for (const l of data.lines || []) {
           // Rebuild the line from its confident words only, so stray specks don't stretch the box.
-          const ws = (l.words || []).filter(w => (w.confidence || 0) >= 70 && /[\p{L}\p{N}]/u.test(w.text));
+          const ws = (l.words || []).filter(w => (w.confidence || 0) >= 55 && /[\p{L}\p{N}]/u.test(w.text));
+          // Drop lone characters stuck to the ends of a line (specks read as "5" or "I").
+          const lone = w => w && (w.text.match(/[\p{L}\p{N}]/gu) || []).length < 2 && (w.confidence || 0) < 92;
+          const unit = () => /\p{N}$/u.test(ws[ws.length - 2].text) && /^\p{L}$/u.test(ws[ws.length - 1].text);
+          while (ws.length > 2 && lone(ws[ws.length - 1]) && !unit()) ws.pop();
+          while (ws.length > 2 && lone(ws[0])) ws.shift();
           if (!ws.length) continue;
-          const text = ws.map(w => w.text).join(' ').replace(/\s+/g, ' ').trim();
+          const text = ws.map(w => w.text).join(' ').replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}(]+|[^\p{L}\p{N}).!?%]+$/gu, '').trim();
           const conf = ws.reduce((a, w) => a + w.confidence, 0) / ws.length;
           if (!goodLine({ confidence: Math.min(conf, l.confidence + 10), words: ws }, text)) continue;
           const bb = ws.reduce((a, w) => ({ x0: Math.min(a.x0, w.bbox.x0), y0: Math.min(a.y0, w.bbox.y0), x1: Math.max(a.x1, w.bbox.x1), y1: Math.max(a.y1, w.bbox.y1) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
           let pts = [[bb.x0, bb.y0], [bb.x1, bb.y1]];
-          if (views[v].rot === -90) pts = pts.map(([u, q]) => [q, H - u]);
-          if (views[v].rot === 90) pts = pts.map(([u, q]) => [W - q, u]);
+          if (V.rot === -90) pts = pts.map(([u, q]) => [q, H - u]);
+          if (V.rot === 90) pts = pts.map(([u, q]) => [W - q, u]);
           const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-          all.push({ text, rot: views[v].rot, conf, box: [Math.min(...xs) / k, Math.min(...ys) / k, Math.max(...xs) / k, Math.max(...ys) / k] });
+          all.push({ text, rot: V.rot, conf, box: [Math.min(...xs) / k, Math.min(...ys) / k, Math.max(...xs) / k, Math.max(...ys) / k] });
         }
       }
     } finally { worker.terminate(); }
@@ -2015,7 +2102,7 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
     try {
       const sig = ocrCtl.signal;
       const found = inViewer ? await ocrWithClaude(img, sig)
-        : await ocrWithTesseract(img, (i, n) => { msg.textContent = `Reading the text in your image… pass ${i} of ${n} (straight, then sideways). The first time takes longer.`; }, sig);
+        : await ocrWithTesseract(img, (i, n) => { msg.textContent = `Reading the text in your image… pass ${i} of ${n}. The first time takes longer.`; }, sig);
       if (ocrCtl.signal.aborted) throw { code: 'cancelled' };
       msg.textContent = 'Erasing the old text and redrawing it sharp…';
       if (document.fonts) await Promise.all(OCR_FONTS.flatMap(f => [400, 700].map(wt => document.fonts.load(`${wt} 40px "${f}"`, found.map(o => o.text).join(' ') || 'A').catch(() => {}))));
