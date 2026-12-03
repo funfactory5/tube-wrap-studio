@@ -889,10 +889,11 @@ textarea:focus{outline:none; border-color:var(--accent)}
       const bw = vert ? t.y1 - t.y0 : t.x1 - t.x0, bh = vert ? t.x1 - t.x0 : t.y1 - t.y0;
       const k = bh / Math.max(1, asc + desc);
       const edited = t.text !== t.orig;
-      const hs = edited ? 1 : Math.max(0.6, Math.min(1.6, bw / (inkW * k)));
+      // Only a light squeeze/stretch to match the original width, never a visible distortion.
+      const hs = edited ? 1 : Math.max(0.85, Math.min(1.18, bw / (inkW * k)));
       ctx.translate((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2);
       if (t.rot) ctx.rotate(t.rot * Math.PI / 180);
-      ctx.translate(edited ? -inkW * k / 2 : -bw / 2, -bh / 2); ctx.scale(k * hs, k);
+      ctx.translate(-inkW * k * hs / 2, -bh / 2); ctx.scale(k * hs, k);
       ctx.fillStyle = t.color;
       ctx.fillText(t.text, left, asc);
       ctx.restore();
@@ -929,37 +930,102 @@ textarea:focus{outline:none; border-color:var(--accent)}
       }
     }
     if (cnt < 6) return null;
-    const core = hits.filter(i => dist(i) >= maxD * 0.7);
+    const core = hits.filter(i => dist(i) >= maxD * 0.85);
     const color = [quantile(core.map(i => r[i]), 0.5), quantile(core.map(i => g[i]), 0.5), quantile(core.map(i => B[i]), 0.5)];
-    return { x0, y0, x1: x1 + 1, y1: y1 + 1, bg, color, fill: cnt / ((x1 - x0 + 1) * (y1 - y0 + 1)) };
+    return { x0, y0, x1: x1 + 1, y1: y1 + 1, bg, color, thr, maxD, fill: cnt / ((x1 - x0 + 1) * (y1 - y0 + 1)) };
   }
-  // Paint over the original letters by blending the background from all four sides.
-  function makePatch(P, x0, y0, x1, y1) {
-    const { w, h, r, g, b } = P;
-    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(w, x1); y1 = Math.min(h, y1);
-    const pw = Math.max(1, x1 - x0), ph = Math.max(1, y1 - y0);
-    const c = document.createElement('canvas'); c.width = pw; c.height = ph;
-    const k = c.getContext('2d'), id = k.createImageData(pw, ph), d = id.data;
-    const px = (x, y) => { x = Math.max(0, Math.min(w - 1, x)); y = Math.max(0, Math.min(h - 1, y)); const i = y * w + x; return [r[i], g[i], b[i]]; };
-    const hasT = y0 > 0, hasB = y1 < h, hasL = x0 > 0, hasR = x1 < w;
-    for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
-      let acc = [0, 0, 0], wt = 0;
-      const ty = (y + 0.5) / ph, tx = (x + 0.5) / pw;
-      if (hasT || hasB) {
-        const T = px(x0 + x, hasT ? y0 - 1 : y1), Bo = px(x0 + x, hasB ? y1 : y0 - 1), f = hasT && hasB ? ty : 0, wv = 1 / ph;
-        for (let c2 = 0; c2 < 3; c2++) acc[c2] += (T[c2] * (1 - f) + Bo[c2] * f) * wv;
-        wt += wv;
+  // Erase the original letters: build a mask of just the letter pixels (plus their blurry edge)
+  // at the image's own resolution and fill only those pixels in from the background around them.
+  // The rest of the patch is transparent, so nothing else in the image gets smudged.
+  function makeErase(img, rb, fx, fy, vert) {
+    const [iw, ih] = imgSize(img);
+    const tb = { x0: rb.x0 / fx, y0: rb.y0 / fy, x1: rb.x1 / fx, y1: rb.y1 / fy };
+    const thick = Math.max(2, vert ? tb.x1 - tb.x0 : tb.y1 - tb.y0);
+    const pad = Math.max(4, Math.round(thick * 0.3));
+    const X0 = Math.max(0, Math.floor(tb.x0 - pad)), Y0 = Math.max(0, Math.floor(tb.y0 - pad));
+    const X1 = Math.min(iw, Math.ceil(tb.x1 + pad)), Y1 = Math.min(ih, Math.ceil(tb.y1 + pad));
+    const sc = Math.min(1, Math.sqrt(3e6 / Math.max(1, (X1 - X0) * (Y1 - Y0))));
+    const w = Math.max(2, Math.round((X1 - X0) * sc)), h = Math.max(2, Math.round((Y1 - Y0) * sc)), n = w * h;
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const k = c.getContext('2d', { willReadFrequently: true });
+    k.imageSmoothingQuality = 'high';
+    k.drawImage(img, X0, Y0, X1 - X0, Y1 - Y0, 0, 0, w, h);
+    const id = k.getImageData(0, 0, w, h), d = id.data;
+    const bg = rb.bg, sx = w / (X1 - X0), sy = h / (Y1 - Y0);
+    const dist = new Float32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) dist[i] = Math.abs(d[j] - bg[0]) + Math.abs(d[j + 1] - bg[1]) + Math.abs(d[j + 2] - bg[2]);
+    // Loose threshold so the soft, blurry edge of each letter is caught too.
+    const lo = Math.max(28, Math.min(rb.thr * 0.55, rb.maxD * 0.3));
+    const m = new Uint8Array(n);
+    for (let i = 0; i < n; i++) if (dist[i] > lo) m[i] = 1;
+    // Keep only blobs that touch the letters themselves, so nearby pictures are left alone.
+    const keep = new Uint8Array(n), stack = [];
+    const ix0 = Math.max(0, Math.floor((tb.x0 - X0) * sx)), iy0 = Math.max(0, Math.floor((tb.y0 - Y0) * sy));
+    const ix1 = Math.min(w, Math.ceil((tb.x1 - X0) * sx)), iy1 = Math.min(h, Math.ceil((tb.y1 - Y0) * sy));
+    const hi = rb.thr * 0.9;
+    for (let y = iy0; y < iy1; y++) for (let x = ix0; x < ix1; x++) { const i = y * w + x; if (m[i] && !keep[i] && dist[i] > hi) { keep[i] = 1; stack.push(i); } }
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx; if (m[j] && !keep[j]) { keep[j] = 1; stack.push(j); }
       }
-      if (hasL || hasR) {
-        const Le = px(hasL ? x0 - 1 : x1, y0 + y), Ri = px(hasR ? x1 : x0 - 1, y0 + y), f = hasL && hasR ? tx : 0, wh = 1 / pw;
-        for (let c2 = 0; c2 < 3; c2++) acc[c2] += (Le[c2] * (1 - f) + Ri[c2] * f) * wh;
-        wt += wh;
+    }
+    // Grow the mask a little to swallow the last halo pixels.
+    const r = Math.max(1, Math.round(thick * sy * 0.07));
+    const tmp = new Uint8Array(n), mask = new Uint8Array(n);
+    for (let y = 0; y < h; y++) { let run = -1e9; for (let x = 0; x < w; x++) { if (keep[y * w + x]) run = x; if (x - run <= r) tmp[y * w + x] = 1; } run = 1e9; for (let x = w - 1; x >= 0; x--) { if (keep[y * w + x]) run = x; if (run - x <= r) tmp[y * w + x] = 1; } }
+    for (let x = 0; x < w; x++) { let run = -1e9; for (let y = 0; y < h; y++) { if (tmp[y * w + x]) run = y; if (y - run <= r) mask[y * w + x] = 1; } run = 1e9; for (let y = h - 1; y >= 0; y--) { if (tmp[y * w + x]) run = y; if (run - y <= r) mask[y * w + x] = 1; } }
+    // Fill the hole from the outside in (onion peel), then smooth it so no streaks remain.
+    const R = new Float32Array(n), G = new Float32Array(n), B = new Float32Array(n), known = new Uint8Array(n);
+    let todo = [];
+    for (let i = 0, j = 0; i < n; i++, j += 4) { R[i] = d[j]; G[i] = d[j + 1]; B[i] = d[j + 2]; if (mask[i]) todo.push(i); else known[i] = 1; }
+    const holes = todo.slice();
+    if (holes.length === n) for (const i of holes) { R[i] = bg[0]; G[i] = bg[1]; B[i] = bg[2]; known[i] = 1; }
+    for (let pass = 0; todo.length && pass < 2000; pass++) {
+      const next = [], done = [];
+      for (const i of todo) {
+        const x = i % w, y = (i / w) | 0; let sr = 0, sg = 0, sb = 0, c2 = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy; if ((dx || dy) && xx >= 0 && yy >= 0 && xx < w && yy < h) { const j = yy * w + xx; if (known[j]) { sr += R[j]; sg += G[j]; sb += B[j]; c2++; } }
+        }
+        if (c2) { R[i] = sr / c2; G[i] = sg / c2; B[i] = sb / c2; done.push(i); } else next.push(i);
       }
-      const o = (y * pw + x) * 4;
-      d[o] = acc[0] / wt; d[o + 1] = acc[1] / wt; d[o + 2] = acc[2] / wt; d[o + 3] = 255;
+      if (!done.length) { for (const i of next) { R[i] = bg[0]; G[i] = bg[1]; B[i] = bg[2]; known[i] = 1; } break; }
+      for (const i of done) known[i] = 1;
+      todo = next;
+    }
+    for (let it = 0; it < 12; it++) for (const i of holes) {
+      const x = i % w, y = (i / w) | 0; let sr = 0, sg = 0, sb = 0, c2 = 0;
+      if (x > 0) { sr += R[i - 1]; sg += G[i - 1]; sb += B[i - 1]; c2++; }
+      if (x < w - 1) { sr += R[i + 1]; sg += G[i + 1]; sb += B[i + 1]; c2++; }
+      if (y > 0) { sr += R[i - w]; sg += G[i - w]; sb += B[i - w]; c2++; }
+      if (y < h - 1) { sr += R[i + w]; sg += G[i + w]; sb += B[i + w]; c2++; }
+      R[i] = sr / c2; G[i] = sg / c2; B[i] = sb / c2;
+    }
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      if (mask[i]) { d[j] = R[i]; d[j + 1] = G[i]; d[j + 2] = B[i]; d[j + 3] = 255; } else d[j + 3] = 0;
     }
     k.putImageData(id, 0, 0);
-    return { canvas: c, x0, y0, pw, ph };
+    return { canvas: c, x0: X0, y0: Y0, pw: X1 - X0, ph: Y1 - Y0, cover: holes.length / n };
+  }
+  // Choose the sans font whose natural width best matches the original letters, so nothing is stretched.
+  const OCR_FONTS = ['IBM Plex Sans', 'Montserrat', 'Bricolage Grotesque', 'Oswald', 'Bebas Neue'];
+  function pickFont(text, box, vert, bold) {
+    const bw = vert ? box.y1 - box.y0 : box.x1 - box.x0, bh = Math.max(1, vert ? box.x1 - box.x0 : box.y1 - box.y0);
+    const want = bw / bh, lower = /\p{Ll}/u.test(text);
+    let best = 'IBM Plex Sans', bestErr = Infinity;
+    for (const f of OCR_FONTS) {
+      if (f === 'Bebas Neue' && lower) continue;
+      if (document.fonts && !document.fonts.check(fontStr({ font: f, bold }, 40), text)) continue;
+      measureCtx.font = fontStr({ font: f, bold }, 100);
+      const m = measureCtx.measureText(text);
+      const inkW = (m.actualBoundingBoxRight || m.width) + (m.actualBoundingBoxLeft || 0);
+      const inkH = (m.actualBoundingBoxAscent || 72) + (m.actualBoundingBoxDescent || 0);
+      const err = Math.abs(Math.log((inkW / Math.max(1, inkH)) / want)) + (f === 'IBM Plex Sans' ? 0 : 0.04);
+      if (err < bestErr) { bestErr = err; best = f; }
+    }
+    return best;
   }
   const hex = c => '#' + c.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
   function buildOcrItems(img, found) {
@@ -979,16 +1045,15 @@ textarea:focus{outline:none; border-color:var(--accent)}
       // The box must fit the number of letters, otherwise the reading went wrong.
       const len = vert ? rb.y1 - rb.y0 : rb.x1 - rb.x0, thick = Math.max(1, vert ? rb.x1 - rb.x0 : rb.y1 - rb.y0);
       if (len / thick < text.length * 0.18 || len / thick > text.length * 1.6) continue;
-      const pad = Math.max(2, Math.round((vert ? rb.x1 - rb.x0 : rb.y1 - rb.y0) * 0.12));
-      const pt = makePatch(P, rb.x0 - pad, rb.y0 - pad, rb.x1 + pad, rb.y1 + pad);
-      out.push({
-        text, orig: text, on: true, rot,
-        font: names.includes(f.font) ? f.font : 'IBM Plex Sans',
-        bold: typeof f.bold === 'boolean' ? f.bold : rb.fill > 0.42, italic: !!f.italic,
+      const pt = makeErase(img, rb, fx, fy, vert);
+      const bold = typeof f.bold === 'boolean' ? f.bold : rb.fill > 0.42;
+      const box = { x0: rb.x0 / fx, y0: rb.y0 / fy, x1: rb.x1 / fx, y1: rb.y1 / fy };
+      out.push(Object.assign(box, {
+        text, orig: text, on: true, rot, bold, italic: !!f.italic,
+        font: names.includes(f.font) ? f.font : pickFont(text, box, vert, bold),
         color: hex(rb.color),
-        x0: rb.x0 / fx, y0: rb.y0 / fy, x1: rb.x1 / fx, y1: rb.y1 / fy,
-        patch: pt.canvas, px: pt.x0 / fx, py: pt.y0 / fy, pw: pt.pw / fx, ph: pt.ph / fy
-      });
+        patch: pt.canvas, px: pt.x0, py: pt.y0, pw: pt.pw, ph: pt.ph
+      }));
     }
     return out;
   }
@@ -1952,6 +2017,9 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
       const found = inViewer ? await ocrWithClaude(img, sig)
         : await ocrWithTesseract(img, (i, n) => { msg.textContent = `Reading the text in your image… pass ${i} of ${n} (straight, then sideways). The first time takes longer.`; }, sig);
       if (ocrCtl.signal.aborted) throw { code: 'cancelled' };
+      msg.textContent = 'Erasing the old text and redrawing it sharp…';
+      if (document.fonts) await Promise.all(OCR_FONTS.flatMap(f => [400, 700].map(wt => document.fonts.load(`${wt} 40px "${f}"`, found.map(o => o.text).join(' ') || 'A').catch(() => {}))));
+      await new Promise(r => setTimeout(r, 30));
       const items = buildOcrItems(img, found);
       await Promise.all(items.map(t => document.fonts ? document.fonts.load(fontStr(t, 40), t.text).catch(() => {}) : null));
       S.ocr = items; S.ocrFor = img;
