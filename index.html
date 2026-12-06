@@ -311,14 +311,15 @@ textarea:focus{outline:none; border-color:var(--accent)}
           <label><input type="radio" name="fit" id="f-cover" value="cover"><span>Fill</span></label>
           <label><input type="radio" name="fit" id="f-stretch" value="stretch"><span>Stretch</span></label>
           <label><input type="radio" name="fit" id="f-repeat" value="repeat"><span>Repeat</span></label>
+          <label><input type="radio" name="fit" id="f-free" value="free"><span>Free</span></label>
         </div>
         <p class="hint" id="fitHint">Fit shows the whole image; empty space gets the background colour.</p>
       </div>
-      <div class="field">
+      <div class="field" id="zoomField">
         <label class="lbl" for="zoom">Zoom <output id="zoomOut">100%</output></label>
         <input type="range" id="zoom" min="25" max="300" step="1" value="100">
       </div>
-      <div class="row2">
+      <div class="row2" id="moveRow">
         <div class="field">
           <label class="lbl" for="ox">Move ⟷ <output id="oxOut">0</output></label>
           <input type="range" id="ox" min="-100" max="100" step="1" value="0">
@@ -484,7 +485,8 @@ textarea:focus{outline:none; border-color:var(--accent)}
         <h3>Flat label</h3>
         <span class="calc" id="flatDims"></span>
       </div>
-      <div class="flatbox"><canvas id="flat" width="800" height="300" tabindex="0" aria-label="Flat label. Drag photos and text to move them; arrow keys nudge the selected item, Delete removes it."></canvas></div>
+      <div class="flatbox"><canvas id="flat" width="800" height="300" tabindex="0" aria-label="Flat label. Click the image, a photo or text to select it. Drag to move, drag the handles to resize or stretch; arrow keys nudge the selected item."></canvas></div>
+      <p class="hint" id="flatHint">Tip: click your image here to move, resize or stretch it yourself.</p>
       <p class="hint">The pink strip on the right is the glue overlap. It repeats the start of the image, so the seam is invisible once it is glued over the beginning.</p>
     </div>
 
@@ -513,7 +515,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
     img: null, imgName: 'Example image', isSample: true,
     unit: 'mm', measure: 'diameter',
     shape: 'round', boxW: 50, boxD: 50, size: 50, tubeH: 120, labelH: 120, full: true, pos: 'center', overlap: 5,
-    orient: 'horizontal', fit: 'contain', zoom: 1, ox: 0, oy: 0, bg: '#ffffff', bgMode: 'color', showLogo: true, tone: 'color', thresh: 0.5, layers: [], sel: null, ocr: [], ocrFor: null, ocrShow: true,
+    orient: 'horizontal', fit: 'contain', zoom: 1, ox: 0, oy: 0, free: null, bg: '#ffffff', bgMode: 'color', showLogo: true, tone: 'color', thresh: 0.5, layers: [], sel: null, ocr: [], ocrFor: null, ocrShow: true,
     tube: 'kraft', copies: 1
   };
 
@@ -1124,12 +1126,12 @@ textarea:focus{outline:none; border-color:var(--accent)}
   }
 
   let lastLogo = null;
-  function recordLogo(ctx, img, x, y, s) {
+  function recordLogo(ctx, img, x, y, s, sy = s) {
     const A = S.bgMode === 'pattern' ? FULL.get(img) : null;
     if (!A || !A.logo || typeof ctx.getTransform !== 'function') return;
     const T = ctx.getTransform();
-    const p1 = T.transformPoint(new DOMPoint(x + A.logo.x0 * s, y + A.logo.y0 * s));
-    const p2 = T.transformPoint(new DOMPoint(x + A.logo.x1 * s, y + A.logo.y1 * s));
+    const p1 = T.transformPoint(new DOMPoint(x + A.logo.x0 * s, y + A.logo.y0 * sy));
+    const p2 = T.transformPoint(new DOMPoint(x + A.logo.x1 * s, y + A.logo.y1 * sy));
     lastLogo = { x0: Math.min(p1.x, p2.x), y0: Math.min(p1.y, p2.y), x1: Math.max(p1.x, p2.x), y1: Math.max(p1.y, p2.y) };
   }
 
@@ -1149,15 +1151,41 @@ textarea:focus{outline:none; border-color:var(--accent)}
       for (let y = y0; y < h; y += dh) for (let x = x0; x < w; x += dw) ctx.drawImage(img, x, y, dw + 0.5, dh + 0.5);
       return;
     }
-    const s = (S.fit === 'cover' ? Math.max(w / iw, h / ih) : Math.min(w / iw, h / ih)) * S.zoom;
-    const dw = iw * s, dh = ih * s;
-    const x = (w - dw) / 2 + S.ox * Math.abs(w - dw) / 2;
-    const y = (h - dh) / 2 + S.oy * Math.abs(h - dh) / 2;
+    const r = placeRect(w, h), x = r.x, y = r.y, dw = r.w, dh = r.h;
+    const sx = dw / iw, sy = dh / ih, s = Math.sqrt(sx * sy);
     const gap = x > 0.5 || y > 0.5 || x + dw < w - 0.5 || y + dh < h - 0.5;
     if (gap) paintFill(ctx, img, w, h, x, y, dw, dh, s);
-    drawSoft(ctx, img, x, y, dw, dh, gap ? featherFor(img, w, h, x, y, dw, dh, s) : { l: 0, r: 0, t: 0, b: 0 });
-    drawImgTexts(ctx, img, x, y, s, s);
-    recordLogo(ctx, img, x, y, s);
+    // A freely placed image slides around the tube: what passes the seam comes back on the other side.
+    const copies = [[0, 0]];
+    if (S.fit === 'free') {
+      if (S.orient === 'horizontal') { if (x < 0) copies.push([w, 0]); if (x + dw > w) copies.push([-w, 0]); }
+      else { if (y < 0) copies.push([0, h]); if (y + dh > h) copies.push([0, -h]); }
+    }
+    for (const [ox, oy] of copies) {
+      drawSoft(ctx, img, x + ox, y + oy, dw, dh, gap ? featherFor(img, w, h, x + ox, y + oy, dw, dh, s) : { l: 0, r: 0, t: 0, b: 0 });
+      drawImgTexts(ctx, img, x + ox, y + oy, sx, sy);
+    }
+    recordLogo(ctx, img, x, y, sx, sy);
+  }
+  // Where the main image sits, in the units of the image area (w x h, before turning it for vertical labels).
+  function placeRect(w, h, fit = S.fit) {
+    const [iw, ih] = imgSize(S.img);
+    if (fit === 'free' && S.free) return { x: S.free.x0 * w, y: S.free.y0 * h, w: (S.free.x1 - S.free.x0) * w, h: (S.free.y1 - S.free.y0) * h };
+    if (fit === 'stretch') return { x: 0, y: 0, w, h };
+    const z = fit === 'repeat' || fit === 'free' ? 1 : S.zoom, o = fit === 'repeat' || fit === 'free' ? 0 : 1;
+    const s = (fit === 'cover' ? Math.max(w / iw, h / ih) : Math.min(w / iw, h / ih)) * z;
+    const dw = iw * s, dh = ih * s;
+    return { x: (w - dw) / 2 + o * S.ox * Math.abs(w - dw) / 2, y: (h - dh) / 2 + o * S.oy * Math.abs(h - dh) / 2, w: dw, h: dh };
+  }
+  // The same rectangle on the flat label, in mm (x around the tube, y down from the top of the label).
+  function imgRectMM(fit = S.fit) {
+    const g = geom(), v = S.orient === 'vertical', r = placeRect(v ? g.LH : g.C, v ? g.C : g.LH, fit);
+    return v ? { x0: r.y, x1: r.y + r.h, y0: g.LH - r.x - r.w, y1: g.LH - r.x } : { x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h };
+  }
+  function setImgRectMM(R) {
+    const g = geom(), v = S.orient === 'vertical', sw = v ? g.LH : g.C, sh = v ? g.C : g.LH;
+    const u = v ? { x0: g.LH - R.y1, x1: g.LH - R.y0, y0: R.x0, y1: R.x1 } : R;
+    S.free = { x0: u.x0 / sw, x1: u.x1 / sw, y0: u.y0 / sh, y1: u.y1 / sh };
   }
   function drawContent(ctx, wpx, hpx) {
     lastLogo = null; lastTexts = [];
@@ -1526,6 +1554,36 @@ textarea:focus{outline:none; border-color:var(--accent)}
         x.restore();
       }
     }
+    if (S.sel === 'img' && S.img) {
+      const R = imgRectMM(), r = cv.getBoundingClientRect(), cssK = r.width ? cv.width / r.width : 1, accent = cssVar('--accent') || '#c81d65';
+      const hs = 11 * cssK, f = flatF;
+      x.save();
+      // Snap guides while dragging.
+      if (drag && drag.guides) {
+        x.strokeStyle = accent; x.lineWidth = 1.5 * cssK; x.setLineDash([]);
+        for (const gd of drag.guides) { x.beginPath(); if ('x' in gd) { x.moveTo(gd.x * f, 0); x.lineTo(gd.x * f, cv.height); } else { x.moveTo(0, gd.y * f); x.lineTo(cv.width, gd.y * f); } x.stroke(); }
+      }
+      for (const dx of seamCopies(R, g.C)) {
+        const bx = (R.x0 + dx) * f, by = R.y0 * f, bw = (R.x1 - R.x0) * f, bh = (R.y1 - R.y0) * f;
+        if (bx + bw < 0 || bx > cv.width) continue;
+        x.lineWidth = 2 * cssK; x.setLineDash([]);
+        x.strokeStyle = '#ffffff'; x.strokeRect(bx - cssK, by - cssK, bw + 2 * cssK, bh + 2 * cssK);
+        x.strokeStyle = accent; x.strokeRect(bx, by, bw, bh);
+        for (const [hx, hy] of IMG_HANDLES) {
+          const cx = bx + (hx + 1) / 2 * bw, cy = by + (hy + 1) / 2 * bh;
+          x.fillStyle = '#ffffff'; x.strokeStyle = accent; x.lineWidth = 2 * cssK;
+          x.beginPath();
+          if (hx && hy) x.arc(cx, cy, hs / 2, 0, Math.PI * 2);
+          else if (hx) roundRectPath(x, cx - hs * 0.3, cy - hs * 0.8, hs * 0.6, hs * 1.6, hs * 0.3);
+          else roundRectPath(x, cx - hs * 0.8, cy - hs * 0.3, hs * 1.6, hs * 0.6, hs * 0.3);
+          x.fill(); x.stroke();
+        }
+      }
+      x.restore();
+    }
+    cv.style.touchAction = S.img || S.layers.length ? 'none' : '';
+    $('flatHint').textContent = S.sel === 'img' ? 'Image selected: drag to move it, drag a corner to resize, drag a side to stretch it. Hold Shift on a corner to resize freely. Esc deselects.'
+      : S.img ? 'Tip: click your image here to move, resize or stretch it yourself.' : '';
     $('flatDims').textContent = `${fmt(g.W)} × ${fmt(g.LH)}  (wrap ${fmt(g.C)} + overlap ${fmt(g.ov)})`;
   }
   function drawPages(L, label, ppm) {
@@ -1568,6 +1626,7 @@ textarea:focus{outline:none; border-color:var(--accent)}
     if (S.orient === 'vertical') [w, h] = [h, w];
     let pxPerMM;
     if (S.fit === 'stretch') pxPerMM = Math.min(iw / w, ih / h);
+    else if (S.fit === 'free') { const r = placeRect(w, h); pxPerMM = Math.min(iw / r.w, ih / r.h); }
     else if (S.fit === 'repeat') pxPerMM = ih / (h * S.zoom);
     else pxPerMM = 1 / ((S.fit === 'cover' ? Math.max(w / iw, h / ih) : Math.min(w / iw, h / ih)) * S.zoom);
     return pxPerMM * 25.4;
@@ -1781,6 +1840,9 @@ textarea:focus{outline:none; border-color:var(--accent)}
 
   /* ---------- editor ---------- */
   let layerSeq = 0, flatF = 1, drag = null;
+  // The image only shows a second time when it runs over the seam (free placement).
+  const seamCopies = (R, C) => S.fit !== 'free' ? [0] : [0, ...(R.x1 > C + 0.01 ? [-C] : []), ...(R.x0 < -0.01 ? [C] : [])];
+  const IMG_HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
   const selLayer = () => S.layers.find(l => l.id === S.sel) || null;
   FONTS.forEach(([f, name]) => { const o = document.createElement('option'); o.value = f; o.textContent = name; o.style.fontFamily = `"${f}"`; $('edFont').append(o); });
   function loadFont(L) { if (L.type === 'text' && document.fonts) document.fonts.load(fontStr(L, 40), L.text || 'A').then(() => update()).catch(() => {}); }
@@ -1905,18 +1967,83 @@ textarea:focus{outline:none; border-color:var(--accent)}
       const sz = layerSize(sel);
       for (const dx of [0, -C, C]) { const q = toLocal(sel, p, dx); if (Math.abs(q.x - sz.w / 2) <= hr && Math.abs(q.y - sz.h / 2) <= hr) return { L: sel, dx, mode: 'resize' }; }
     }
+    if (S.sel === 'img' && S.img) {
+      const R = imgRectMM();
+      for (const dx of seamCopies(R, C)) for (const [hx, hy] of IMG_HANDLES) {
+        const cx = R.x0 + dx + (hx + 1) / 2 * (R.x1 - R.x0), cy = R.y0 + (hy + 1) / 2 * (R.y1 - R.y0);
+        if (Math.abs(p.x - cx) <= hr && Math.abs(p.y - cy) <= hr) return { img: true, mode: 'handle', hx, hy, dx };
+      }
+    }
     for (let i = S.layers.length - 1; i >= 0; i--) {
       const L = S.layers[i], sz = layerSize(L);
       for (const dx of [0, -C, C]) { const q = toLocal(L, p, dx); if (Math.abs(q.x) <= sz.w / 2 + pad && Math.abs(q.y) <= sz.h / 2 + pad) return { L, dx, mode: 'move' }; }
     }
+    if (S.img && S.fit !== 'repeat') {
+      const R = imgRectMM();
+      for (const dx of seamCopies(R, C)) if (p.x >= R.x0 + dx && p.x <= R.x1 + dx && p.y >= R.y0 && p.y <= R.y1) return { img: true, mode: 'move', dx };
+    }
     return null;
+  }
+  // Switch to free placement, starting from wherever the image is now.
+  function makeFree() {
+    if (S.fit === 'free' && S.free) return;
+    setImgRectMM(imgRectMM());
+    S.fit = 'free'; syncFitUI();
+  }
+  // Pull a value onto the nearest target when it is within reach, and remember the guide line.
+  function snapTo(v, targets, reach, guides, axis) {
+    let best = null;
+    for (const t of targets) if (Math.abs(v - t) <= reach && (best === null || Math.abs(v - t) < Math.abs(v - best))) best = t;
+    if (best === null) return v;
+    guides.push(axis === 'x' ? { x: best } : { y: best });
+    return best;
+  }
+  function dragImage(p, shift) {
+    const g = geom(), R0 = drag.R0, reach = 7 * p.mmPerCss, guides = [], min = 2;
+    const W0 = R0.x1 - R0.x0, H0 = R0.y1 - R0.y0, xs = [0, g.C / 2, g.C], ys = [0, g.LH / 2, g.LH];
+    let R;
+    if (drag.mode === 'move') {
+      let x0 = R0.x0 + p.x - drag.p0.x, y0 = R0.y0 + p.y - drag.p0.y;
+      // Snap the centre or an edge (centre first: that is the front of the tube).
+      const cx = snapTo(x0 + W0 / 2, xs, reach, guides, 'x');
+      if (cx !== x0 + W0 / 2) x0 = cx - W0 / 2;
+      else { const l = snapTo(x0, xs, reach, guides, 'x'); if (l !== x0) x0 = l; else { const r = snapTo(x0 + W0, xs, reach, guides, 'x'); x0 = r - W0; } }
+      const cy = snapTo(y0 + H0 / 2, ys, reach, guides, 'y');
+      if (cy !== y0 + H0 / 2) y0 = cy - H0 / 2;
+      else { const t = snapTo(y0, ys, reach, guides, 'y'); if (t !== y0) y0 = t; else { const b = snapTo(y0 + H0, ys, reach, guides, 'y'); y0 = b - H0; } }
+      R = { x0, y0, x1: x0 + W0, y1: y0 + H0 };
+    } else {
+      const { hx, hy } = drag, px = p.x - drag.dx;
+      const ax = hx < 0 ? R0.x1 : R0.x0, ay = hy < 0 ? R0.y1 : R0.y0;
+      let w = W0, h = H0;
+      if (hx) w = Math.max(min, hx > 0 ? snapTo(px, xs, reach, guides, 'x') - ax : ax - snapTo(px, xs, reach, guides, 'x'));
+      if (hy) h = Math.max(min, hy > 0 ? snapTo(p.y, ys, reach, guides, 'y') - ay : ay - snapTo(p.y, ys, reach, guides, 'y'));
+      if (hx && hy && !shift) {
+        // Corners keep the proportions, like in a design app.
+        const f = Math.max(w / W0, h / H0); w = Math.max(min, W0 * f); h = Math.max(min, H0 * f);
+        guides.length = 0;
+      }
+      const x0 = hx > 0 ? ax : hx < 0 ? ax - w : R0.x0, y0 = hy > 0 ? ay : hy < 0 ? ay - h : R0.y0;
+      R = { x0, y0, x1: x0 + w, y1: y0 + h };
+    }
+    // Keep the centre on the label; the rest wraps around the tube.
+    const k = Math.floor(((R.x0 + R.x1) / 2) / g.C) * g.C;
+    R.x0 -= k; R.x1 -= k;
+    drag.guides = guides;
+    setImgRectMM(R);
   }
   const flat = $('flat');
   flat.addEventListener('pointerdown', e => {
-    if (!S.layers.length) return;
+    if (!S.layers.length && !S.img) return;
     const p = flatPoint(e), hit = hitTest(p);
     if (!hit) { if (S.sel) select(null); return; }
     e.preventDefault();
+    if (hit.img) {
+      if (S.sel !== 'img') select('img');
+      drag = { img: true, mode: hit.mode, hx: hit.hx, hy: hit.hy, dx: hit.dx || 0, p0: p, R0: null, moved: false, guides: null };
+      flat.setPointerCapture(e.pointerId);
+      return;
+    }
     if (hit.L.id !== S.sel) select(hit.L.id);
     const L = hit.L;
     drag = { mode: hit.mode, L, p0: p, x0: L.x, y0: L.y, dx: hit.dx, size0: L.type === 'text' ? L.size : L.w,
@@ -1925,7 +2052,20 @@ textarea:focus{outline:none; border-color:var(--accent)}
   });
   flat.addEventListener('pointermove', e => {
     const p = flatPoint(e);
-    if (!drag) { const h = S.layers.length ? hitTest(p) : null; flat.style.cursor = h ? (h.mode === 'resize' ? 'nwse-resize' : 'move') : 'default'; return; }
+    if (!drag) {
+      const h = S.layers.length || S.img ? hitTest(p) : null;
+      flat.style.cursor = !h ? 'default' : h.mode === 'resize' ? 'nwse-resize' : h.mode === 'move' ? 'move'
+        : h.hx && h.hy ? (h.hx === h.hy ? 'nwse-resize' : 'nesw-resize') : h.hx ? 'ew-resize' : 'ns-resize';
+      return;
+    }
+    if (drag.img) {
+      if (!drag.moved) {
+        if (Math.hypot(p.x - drag.p0.x, p.y - drag.p0.y) < 2 * p.mmPerCss) return;
+        makeFree(); drag.moved = true; drag.R0 = imgRectMM();
+      }
+      dragImage(p, e.shiftKey); update();
+      return;
+    }
     const g = geom(), L = drag.L;
     if (drag.mode === 'move') {
       L.x = mod(drag.x0 + (p.x - drag.p0.x), g.C);
@@ -1937,9 +2077,21 @@ textarea:focus{outline:none; border-color:var(--accent)}
     }
     syncEditor(); update();
   });
-  const endDrag = () => { drag = null; };
+  const endDrag = () => { const wasImg = drag && drag.img && drag.guides; drag = null; if (wasImg) update(); };
   flat.addEventListener('pointerup', endDrag); flat.addEventListener('pointercancel', endDrag);
   flat.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && S.sel) { select(null); return; }
+    if (S.sel === 'img' && S.img) {
+      const st = e.shiftKey ? 5 : 0.5;
+      const mv = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, -st], ArrowDown: [0, st] }[e.key];
+      if (!mv) return;
+      e.preventDefault(); makeFree();
+      const R = imgRectMM(), C = geom().C;
+      R.x0 += mv[0]; R.x1 += mv[0]; R.y0 += mv[1]; R.y1 += mv[1];
+      const k = Math.floor(((R.x0 + R.x1) / 2) / C) * C; R.x0 -= k; R.x1 -= k;
+      setImgRectMM(R); update();
+      return;
+    }
     const L = selLayer(); if (!L) return;
     const g = geom(), st = e.shiftKey ? 5 : 0.5;
     const mv = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, -st], ArrowDown: [0, st] }[e.key];
@@ -1948,7 +2100,9 @@ textarea:focus{outline:none; border-color:var(--accent)}
   });
 
   $('rmImg').addEventListener('click', () => {
-    S.img = null; S.isSample = false; S.imgName = 'No main image';
+    S.img = null; S.isSample = false; S.imgName = 'No main image'; S.free = null;
+    if (S.sel === 'img') S.sel = null;
+    if (S.fit === 'free') { S.fit = 'contain'; syncFitUI(); }
     $('imgName').textContent = 'No main image';
     $('imgInfo').textContent = 'Click, drop or paste to add one. Your background, photos and text still show.';
     $('thumb').style.backgroundImage = 'none'; $('rmImg').hidden = true; $('patMsg').textContent = ''; ocrReset();
@@ -2142,7 +2296,8 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
     im.onload = () => {
       if (!im.naturalWidth || !im.naturalHeight) { im.width = 1024; im.height = 1024; }
       S.img = im; S.imgName = file.name || 'Pasted image'; S.isSample = false; $('rmImg').hidden = false; ocrReset();
-      S.zoom = 1; S.ox = 0; S.oy = 0;
+      S.zoom = 1; S.ox = 0; S.oy = 0; S.free = null;
+      if (S.fit === 'free') { S.fit = 'contain'; syncFitUI(); }
       $('zoom').value = 100; $('ox').value = 0; $('oy').value = 0; syncOutputs();
       $('imgName').textContent = S.imgName;
       const [w, h] = imgSize(im);
@@ -2219,9 +2374,19 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
     cover: 'Fill covers the whole label and crops the edges.',
     contain: 'Fit shows the whole image, nothing is cropped. Empty space gets the background colour.',
     stretch: 'Stretch squeezes the image to the exact label size.',
-    repeat: 'Repeat tiles the image as a pattern that meets itself at the seam.'
+    repeat: 'Repeat tiles the image as a pattern that meets itself at the seam.',
+    free: 'Free: drag the image on the flat label to move it; drag the corners to resize and the sides to stretch it.'
   };
-  radios('fit').forEach(r => r.addEventListener('change', () => { S.fit = r.value; $('fitHint').textContent = FIT_HINT[S.fit]; update(); }));
+  function syncFitUI() {
+    const r = $('f-' + S.fit); if (r) r.checked = true;
+    $('fitHint').textContent = FIT_HINT[S.fit];
+    $('zoomField').hidden = $('moveRow').hidden = S.fit === 'free';
+  }
+  radios('fit').forEach(r => r.addEventListener('change', () => {
+    if (r.value === 'free' && S.img) { setImgRectMM(imgRectMM(S.fit)); S.fit = 'free'; syncFitUI(); select('img'); return; }
+    S.fit = r.value; if (S.sel === 'img' && S.fit === 'repeat') S.sel = null;
+    syncFitUI(); update();
+  }));
   radios('pos').forEach(r => r.addEventListener('change', () => { S.pos = r.value; update(); }));
   function syncOutputs() {
     $('zoomOut').textContent = $('zoom').value + '%';
@@ -2253,8 +2418,8 @@ Reply with ONLY a JSON array, one object per LINE of text (split multi-line text
     const r = $('bg-' + S.bgMode); if (r) r.checked = true;
   }
   function ensureGap() {
-    if (S.fit !== 'contain' && !(S.fit === 'cover' && S.zoom < 1)) {
-      S.fit = 'contain'; $('f-contain').checked = true; $('fitHint').textContent = FIT_HINT.contain;
+    if (S.fit !== 'contain' && S.fit !== 'free' && !(S.fit === 'cover' && S.zoom < 1)) {
+      S.fit = 'contain'; syncFitUI();
     }
   }
   async function runPattern(fromButton) {
